@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>J.A.R.V.I.S. RealityScan</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#05080f"><link rel="apple-touch-icon" href="icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><title>VIZORA — RealityScan</title>
 <style>
 :root{--bg:#05080f;--fg:#d8f3ff;--ac:#2de2ff;--dim:#6b8794;--card:#0c1522}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
@@ -15,22 +15,36 @@ button{cursor:pointer}button.on{background:var(--ac);color:#001018}
 h3{margin:0 0 6px;color:var(--ac);font-size:14px;letter-spacing:1px}
 table{width:100%;border-collapse:collapse}td{padding:3px}td input{width:56px}
 small{color:var(--dim)}
+
+body{background:radial-gradient(1200px 600px at 50% -10%,#0b2233,#05080f 60%)}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #123246}
+.logo{font-weight:800;letter-spacing:6px;color:var(--ac);text-shadow:0 0 12px #2de2ff88}
+.dot{width:8px;height:8px;border-radius:50%;background:#3dff9a;box-shadow:0 0 8px #3dff9a;margin-left:auto;animation:p 1.6s infinite}
+@keyframes p{50%{opacity:.3}}
+#cam{margin:8px;border-radius:14px;border:1px solid #1d4a63;box-shadow:0 0 24px #2de2ff22}
+#cam::before,#cam::after{content:"";position:absolute;width:34px;height:34px;z-index:3;border:3px solid var(--ac);pointer-events:none}
+#cam::before{top:8px;left:8px;border-right:0;border-bottom:0}#cam::after{bottom:8px;right:8px;border-left:0;border-top:0}
+#scan{position:absolute;left:0;right:0;height:3px;z-index:2;background:linear-gradient(90deg,transparent,var(--ac),transparent);box-shadow:0 0 18px var(--ac);animation:sc 3.2s linear infinite;pointer-events:none}
+@keyframes sc{0%{top:0}100%{top:100%}}
+button:active{transform:scale(.96)}button:hover{border-color:var(--ac)}
+.card{box-shadow:inset 0 0 20px #2de2ff0d}
 </style></head><body>
-<div id="cam"><video id="v" autoplay playsinline muted></video><canvas id="ov"></canvas></div>
+<header><span class="logo">VIZORA</span><small>RealityScan</small><span class="dot" id="dot"></span></header>
+<div id="cam"><div id="scan"></div><video id="v" autoplay playsinline muted></video><canvas id="ov"></canvas></div>
 <div class="bar">
  <button id="bId">Identify</button><button id="bTxt">Read + Translate Text</button>
  <button id="bVoice">Voice: off</button><button id="bLive">Live Translate: off</button>
  <button id="bFlip">Flip cam</button>
  <select id="lang"><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="ja">Japanese</option><option value="si">Sinhala</option><option value="ta">Tamil</option><option value="hi">Hindi</option><option value="en">English</option></select>
 </div>
-<div class="card"><h3>JARVIS</h3><div id="out">Loading models…</div></div>
+<div class="card"><h3>ASSISTANT</h3><div id="out">Loading models…</div></div>
 <div class="card"><h3>DECISION ENGINE</h3>
  <input id="opts" placeholder="Options: pizza, sushi, burger" style="width:100%;margin-bottom:6px">
  <input id="crit" placeholder="Criteria:weight  → price:3, taste:5, health:2" style="width:100%;margin-bottom:6px">
  <button id="bGrid">Build grid</button> <button id="bDec">Pick best</button>
  <div id="grid" style="margin-top:8px;overflow-x:auto"></div><div id="res"></div>
  <small>Rate each option 1–10 per criterion. Score = weighted average.</small></div>
-<small style="display:block;padding:8px">Say “Jarvis, what is this”, “Jarvis, read this”, “Jarvis, translate to French”, “Jarvis, help me decide”.</small>
+<small style="display:block;padding:8px">Say “Vizora, what is this”, “Vizora, read this”, “Vizora, translate to French”, “Vizora, help me decide”.</small>
 
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
@@ -64,7 +78,7 @@ const KB={person:"A person. If you need to approach them, greet first; if transl
 async function init(){
  await tf.ready();
  [det,cls]=await Promise.all([cocoSsd.load({base:'lite_mobilenet_v2'}),mobilenet.load({version:2,alpha:1.0})]);
- await startCam();say("Systems online. Point the camera at something and say Jarvis, what is this.");loop();
+ await startCam();say("Systems online. Point the camera at something and say Vizora, what is this.");loop();
 }
 async function startCam(){
  if(v.srcObject)v.srcObject.getTracks().forEach(t=>t.stop());
@@ -84,7 +98,7 @@ async function identify(){
  let txt="I see: "+(seen.join(', ')||'nothing distinct')+".\nBest guess for the main subject: "+top.join(' / ')+".\n";
  for(const s of seen){if(KB[s])txt+="\n• "+KB[s]}
  const name=top[0].split(' (')[0];
- if(!seen.some(s=>KB[s]))txt+="\n• No local notes for “"+name+"”. Say “Jarvis, look up "+name+"” for an online summary.";
+ if(!seen.some(s=>KB[s]))txt+="\n• No local notes for “"+name+"”. Say “Vizora, look up "+name+"” for an online summary.";
  say(txt);
 }
 async function lookup(q){ // optional, key-free Wikipedia summary
@@ -112,7 +126,7 @@ function voice(){
  if(!SR)return say("Speech recognition isn't supported in this browser. Use Chrome.");
  if(voiceOn){voiceOn=false;rec.stop();$('bVoice').textContent='Voice: off';$('bVoice').classList.remove('on');return}
  rec=new SR();rec.continuous=true;rec.lang='en-US';
- rec.onresult=e=>{const s=e.results[e.results.length-1][0].transcript.toLowerCase();if(s.includes('jarvis'))command(s.split('jarvis').pop().trim())};
+ rec.onresult=e=>{const s=e.results[e.results.length-1][0].transcript.toLowerCase();const m=s.match(/(?:vizora|visora|vezora|vizor|visor|vi zora)\s*(.*)/);if(m)command(m[1].trim())};
  rec.onend=()=>{if(voiceOn)rec.start()};rec.start();voiceOn=true;$('bVoice').textContent='Voice: on';$('bVoice').classList.add('on');
 }
 const LANGS={spanish:'es',french:'fr',german:'de',japanese:'ja',sinhala:'si',tamil:'ta',hindi:'hi',english:'en'};
@@ -152,5 +166,6 @@ $('bDec').onclick=()=>{
 };
 $('bId').onclick=identify;$('bTxt').onclick=readText;$('bVoice').onclick=voice;$('bLive').onclick=toggleLive;
 $('bFlip').onclick=async()=>{facing=facing==='environment'?'user':'environment';await startCam()};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 init().catch(e=>say("Startup failed: "+e.message+"\nCamera needs HTTPS or localhost, and permission granted.",false));
 </script></body></html>
