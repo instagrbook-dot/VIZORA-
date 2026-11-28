@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>J.A.R.V.I.S. RealityScan</title>
+<style>
+:root{--bg:#05080f;--fg:#d8f3ff;--ac:#2de2ff;--dim:#6b8794;--card:#0c1522}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
+#cam{position:relative;width:100%;max-height:55vh;background:#000;overflow:hidden}
+video,canvas#ov{width:100%;display:block}canvas#ov{position:absolute;inset:0;height:100%}
+.bar{display:flex;gap:6px;flex-wrap:wrap;padding:8px}
+button,select,input{background:var(--card);color:var(--fg);border:1px solid #1d3a4d;border-radius:8px;padding:9px 12px;font:inherit}
+button{cursor:pointer}button.on{background:var(--ac);color:#001018}
+#out{padding:10px;min-height:120px;white-space:pre-wrap;line-height:1.45}
+.card{background:var(--card);margin:8px;padding:10px;border-radius:10px;border:1px solid #14283a}
+h3{margin:0 0 6px;color:var(--ac);font-size:14px;letter-spacing:1px}
+table{width:100%;border-collapse:collapse}td{padding:3px}td input{width:56px}
+small{color:var(--dim)}
+</style></head><body>
+<div id="cam"><video id="v" autoplay playsinline muted></video><canvas id="ov"></canvas></div>
+<div class="bar">
+ <button id="bId">Identify</button><button id="bTxt">Read + Translate Text</button>
+ <button id="bVoice">Voice: off</button><button id="bLive">Live Translate: off</button>
+ <button id="bFlip">Flip cam</button>
+ <select id="lang"><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="ja">Japanese</option><option value="si">Sinhala</option><option value="ta">Tamil</option><option value="hi">Hindi</option><option value="en">English</option></select>
+</div>
+<div class="card"><h3>JARVIS</h3><div id="out">Loading models…</div></div>
+<div class="card"><h3>DECISION ENGINE</h3>
+ <input id="opts" placeholder="Options: pizza, sushi, burger" style="width:100%;margin-bottom:6px">
+ <input id="crit" placeholder="Criteria:weight  → price:3, taste:5, health:2" style="width:100%;margin-bottom:6px">
+ <button id="bGrid">Build grid</button> <button id="bDec">Pick best</button>
+ <div id="grid" style="margin-top:8px;overflow-x:auto"></div><div id="res"></div>
+ <small>Rate each option 1–10 per criterion. Score = weighted average.</small></div>
+<small style="display:block;padding:8px">Say “Jarvis, what is this”, “Jarvis, read this”, “Jarvis, translate to French”, “Jarvis, help me decide”.</small>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),ov=$('ov'),ctx=ov.getContext('2d'),out=$('out');
+let det,cls,facing='environment',live=false,voiceOn=false,lastBoxes=[];
+const say=(t,speak=true)=>{out.textContent=t;if(speak&&'speechSynthesis'in window){speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(t.slice(0,400)))}};
+
+// Offline knowledge base: label -> useful info
+const KB={person:"A person. If you need to approach them, greet first; if translating, use Live Translate.",
+ bottle:"Bottle. Check the label for expiry and recycling code. Rinse before recycling.",
+ cup:"Cup. Hot liquids: hold by the handle. Ceramic can usually go in the microwave unless it has metallic trim.",
+ laptop:"Laptop. Keep vents clear, and a battery between 20–80% lasts longer.",
+ 'cell phone':"Phone. Restart fixes most glitches; avoid charging under a pillow.",
+ book:"Book. Point at a page and press Read Text to extract and translate it.",
+ chair:"Chair. Good posture: feet flat, knees at 90°, screen at eye level.",
+ apple:"Apple. ~95 kcal, 4g fiber. Keeps for weeks refrigerated.",banana:"Banana. ~105 kcal, rich in potassium. Ripens faster next to other fruit.",
+ pizza:"Pizza. Reheat in a pan or oven, not the microwave, to keep the crust crisp.",
+ keyboard:"Keyboard. Clean with compressed air and a damp cloth, unplugged.",
+ mouse:"Computer mouse. Wrist neutral, elbow supported to avoid strain.",
+ clock:"Clock. Point at it to check time quickly.",scissors:"Scissors. Store closed, blades down. Keep away from children.",
+ knife:"Knife. A sharp knife is safer than a dull one. Cut away from your body.",
+ backpack:"Backpack. Pack heavy items near your back; carry no more than ~10-15% of body weight.",
+ dog:"Dog. Let it sniff your hand first. Don't feed unknown food.",cat:"Cat. Slow blinks signal trust.",
+ car:"Car. Check tyre pressure monthly and keep to the safe following distance.",
+ tv:"TV. Ideal distance is roughly 1.5–2.5× the screen diagonal.",
+ plant:"Plant. Check soil with a finger: water only when the top 2–3 cm is dry.",'potted plant':"Plant. Water only when the top 2–3 cm of soil is dry; bright indirect light suits most."};
+
+async function init(){
+ await tf.ready();
+ [det,cls]=await Promise.all([cocoSsd.load({base:'lite_mobilenet_v2'}),mobilenet.load({version:2,alpha:1.0})]);
+ await startCam();say("Systems online. Point the camera at something and say Jarvis, what is this.");loop();
+}
+async function startCam(){
+ if(v.srcObject)v.srcObject.getTracks().forEach(t=>t.stop());
+ v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:false});
+ await new Promise(r=>v.onloadedmetadata=r);ov.width=v.videoWidth;ov.height=v.videoHeight;
+}
+async function loop(){
+ if(v.readyState>=2){lastBoxes=await det.detect(v);ctx.clearRect(0,0,ov.width,ov.height);
+  ctx.lineWidth=3;ctx.font='bold 18px sans-serif';
+  for(const b of lastBoxes){const[x,y,w,h]=b.bbox;ctx.strokeStyle='#2de2ff';ctx.strokeRect(x,y,w,h);
+   ctx.fillStyle='#2de2ff';ctx.fillText(`${b.class} ${(b.score*100|0)}%`,x+4,y>20?y-6:y+20)}}
+ requestAnimationFrame(loop);
+}
+async function identify(){
+ const top=(await cls.classify(v,3)).map(c=>`${c.className.split(',')[0]} (${(c.probability*100|0)}%)`);
+ const seen=[...new Set(lastBoxes.map(b=>b.class))];
+ let txt="I see: "+(seen.join(', ')||'nothing distinct')+".\nBest guess for the main subject: "+top.join(' / ')+".\n";
+ for(const s of seen){if(KB[s])txt+="\n• "+KB[s]}
+ const name=top[0].split(' (')[0];
+ if(!seen.some(s=>KB[s]))txt+="\n• No local notes for “"+name+"”. Say “Jarvis, look up "+name+"” for an online summary.";
+ say(txt);
+}
+async function lookup(q){ // optional, key-free Wikipedia summary
+ try{const r=await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/'+encodeURIComponent(q));
+  const j=await r.json();say(j.extract||'Nothing found for '+q)}catch{say("Offline: I can't look that up right now.")}
+}
+async function translate(text,target){
+ if(!('Translator'in self))return text+"\n(Translation needs Chrome 138+ on-device Translator API.)";
+ let src='en';
+ if('LanguageDetector'in self){try{const d=await(await LanguageDetector.create()).detect(text);src=d[0].detectedLanguage}catch{}}
+ if(src===target)return text;
+ try{const t=await Translator.create({sourceLanguage:src,targetLanguage:target});return await t.translate(text)}
+ catch(e){return text+"\n(Language pair "+src+"→"+target+" unavailable on this device.)"}
+}
+async function readText(){
+ say("Reading text…",false);
+ const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
+ const {data:{text}}=await Tesseract.recognize(c,'eng');const t=text.trim();
+ if(!t)return say("I couldn't find readable text. Hold steady and closer.");
+ say("Text: "+t+"\n\nTranslation: "+await translate(t,$('lang').value));
+}
+// Voice
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec,liveRec;
+function voice(){
+ if(!SR)return say("Speech recognition isn't supported in this browser. Use Chrome.");
+ if(voiceOn){voiceOn=false;rec.stop();$('bVoice').textContent='Voice: off';$('bVoice').classList.remove('on');return}
+ rec=new SR();rec.continuous=true;rec.lang='en-US';
+ rec.onresult=e=>{const s=e.results[e.results.length-1][0].transcript.toLowerCase();if(s.includes('jarvis'))command(s.split('jarvis').pop().trim())};
+ rec.onend=()=>{if(voiceOn)rec.start()};rec.start();voiceOn=true;$('bVoice').textContent='Voice: on';$('bVoice').classList.add('on');
+}
+const LANGS={spanish:'es',french:'fr',german:'de',japanese:'ja',sinhala:'si',tamil:'ta',hindi:'hi',english:'en'};
+function command(s){
+ let m;
+ if(m=s.match(/translate to (\w+)/)){const l=LANGS[m[1]];if(l){$('lang').value=l;say("Target language set to "+m[1]);return}}
+ if(/read|text/.test(s))return readText();
+ if(m=s.match(/look up (.+)/))return lookup(m[1]);
+ if(/decide|choose|best/.test(s)){document.getElementById('opts').scrollIntoView();return say("Enter your options and criteria below, and I'll score them.")}
+ if(/what|identify|this|see/.test(s))return identify();
+ say("I didn't catch that. Try: what is this, read this, translate to French, help me decide.");
+}
+// Live speech translation
+function toggleLive(){
+ if(!SR)return say("Speech recognition not supported here.");
+ live=!live;$('bLive').textContent='Live Translate: '+(live?'on':'off');$('bLive').classList.toggle('on',live);
+ if(!live){liveRec&&liveRec.stop();return}
+ liveRec=new SR();liveRec.continuous=true;liveRec.interimResults=false;liveRec.lang='en-US';
+ liveRec.onresult=async e=>{const t=e.results[e.results.length-1][0].transcript;const tr=await translate(t,$('lang').value);
+  out.textContent=t+"\n→ "+tr;const u=new SpeechSynthesisUtterance(tr);u.lang=$('lang').value;speechSynthesis.speak(u)};
+ liveRec.onend=()=>{if(live)liveRec.start()};liveRec.start();
+}
+// Decision engine: weighted scoring
+$('bGrid').onclick=()=>{
+ const o=$('opts').value.split(',').map(s=>s.trim()).filter(Boolean),c=$('crit').value.split(',').map(s=>s.trim()).filter(Boolean);
+ if(!o.length||!c.length)return;
+ $('grid').innerHTML='<table><tr><td></td>'+c.map(x=>`<td><small>${x}</small></td>`).join('')+'</tr>'+
+  o.map((n,i)=>`<tr><td>${n}</td>`+c.map((_,j)=>`<td><input type="number" min="1" max="10" value="5" data-i="${i}" data-j="${j}"></td>`).join('')+'</tr>').join('')+'</table>';
+};
+$('bDec').onclick=()=>{
+ const o=$('opts').value.split(',').map(s=>s.trim()).filter(Boolean),
+  w=$('crit').value.split(',').map(s=>+(s.split(':')[1]||1)),tw=w.reduce((a,b)=>a+b,0);
+ const sc=o.map((n,i)=>[n,[...document.querySelectorAll(`input[data-i="${i}"]`)].reduce((a,inp,j)=>a+inp.value*w[j],0)/tw]).sort((a,b)=>b[1]-a[1]);
+ if(!sc.length)return;
+ $('res').innerHTML=`<p><b>Best: ${sc[0][0]}</b> (${sc[0][1].toFixed(1)}/10)<br><small>${sc.map(s=>s[0]+' '+s[1].toFixed(1)).join(' · ')}</small></p>`;
+ say("Best option: "+sc[0][0]+", scoring "+sc[0][1].toFixed(1)+" out of 10.");
+};
+$('bId').onclick=identify;$('bTxt').onclick=readText;$('bVoice').onclick=voice;$('bLive').onclick=toggleLive;
+$('bFlip').onclick=async()=>{facing=facing==='environment'?'user':'environment';await startCam()};
+init().catch(e=>say("Startup failed: "+e.message+"\nCamera needs HTTPS or localhost, and permission granted.",false));
+</script></body></html>
